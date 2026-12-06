@@ -32,7 +32,7 @@ export async function readPages(file, getOcr) {
     const pages = [];
 
     try {
-        for (let number = 1; number <= Math.min(3, document.getPagesQuantity()); number++) {
+        for (let number = 1; number <= Math.min(5, document.getPagesQuantity()); number++) {
             const page = await document.getPage(number);
             let text = page.getText().trim();
             if (!/[\p{L}\p{N}]/u.test(text)) {

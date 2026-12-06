@@ -1,4 +1,4 @@
-import {pathToFileURL} from 'node:url';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import {readFile} from 'node:fs/promises';
 import {createWorker} from 'tesseract.js';
 import {cache, runBookMetadata} from './book-metadata-common.mjs';
@@ -10,12 +10,16 @@ export async function readPages(file, getOcr) {
         return ownWorker;
     });
     const {getDocument} = await import('pdfjs-dist/legacy/build/pdf.mjs');
-    const loadingTask = getDocument({data: new Uint8Array(await readFile(file))});
+    const standardFonts = new URL('./standard_fonts', import.meta.resolve('pdfjs-dist/package.json'));
+    const loadingTask = getDocument({
+        data: new Uint8Array(await readFile(file)),
+        standardFontDataUrl: `${fileURLToPath(standardFonts)}/`,
+    });
     const pages = [];
 
     try {
         const document = await loadingTask.promise;
-        for (let number = 1; number <= Math.min(3, document.numPages); number++) {
+        for (let number = 1; number <= Math.min(5, document.numPages); number++) {
             const page = await document.getPage(number);
             const {items} = await page.getTextContent();
             let text = items.map(item => (item.str ?? '') + (item.hasEOL ? '\n' : ' ')).join('').trim();
