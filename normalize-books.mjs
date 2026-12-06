@@ -8,7 +8,7 @@ function authorName(value) {
     const parts = name.split(' ');
     const initials = parts.filter(word => /^(?:\p{L}\.)+$/u.test(word));
     if (initials.length) {
-        const surname = parts.filter(word => !initials.includes(word)).join(' ');
+        const surname = parts.filter(word => !initials.includes(word)).join(' ').replace(/[,;]+$/u, '');
         return surname && `${surname} ${initials.join('')}`;
     }
     if (parts.length <= 1) return name;
@@ -21,7 +21,8 @@ async function normalizeFile(file, recognition) {
     if (!extension || !(await lstat(file)).isFile()) {
         throw new Error(`Expected a regular DjVu, PDF, FB2, or EPUB file: ${file}`);
     }
-    if (parsedName(file)) {
+    const currentName = parsedName(file);
+    if (currentName && !currentName.unknown) {
         console.error(`Skipped: ${file}`);
         return 'skipped';
     }
@@ -34,19 +35,22 @@ async function normalizeFile(file, recognition) {
         metadata = await recognition.read(file, extension, () => console.error('3/4 Identifying the title and author'));
     } catch (error) {
         if (!(error instanceof RecognitionTimeout)) throw error;
-        console.error(error.message);
+        console.error(`${error.message} ${file}`);
+        return 'error';
     }
 
     const title = cleanName(metadata?.title);
     const authors = Array.isArray(metadata?.authors) ? metadata.authors.map(authorName) : [];
-    const identified = Boolean(title && authors.length && authors.every(Boolean));
-    const stem = cleanName(basename(file, extname(file))) || 'book';
-    const description = identified ? `${title} - ${authors.join(', ')}` : 'unknown -';
-    const target = `${description} [${stem}]${extname(file)}`;
-    const destination = await moveBook(file, dirname(file), target,
+    if (!title || !authors.length || !authors.every(Boolean)) {
+        console.error(`Could not determine the title and author: ${file}`);
+        return 'error';
+    }
+
+    const stem = cleanName(currentName?.originalStem ?? basename(file, extname(file))) || 'book';
+    const target = `${title} - ${authors.join(', ')} [${stem}]${extname(file)}`;
+    await moveBook(file, dirname(file), target,
         path => console.error(`4/4 Renaming to: ${basename(path)}`));
-    if (!identified) console.error(`Could not determine the title and author: ${destination}`);
-    return identified ? 'processed' : 'error';
+    return 'processed';
 }
 
 export async function normalize(file) {

@@ -6,7 +6,7 @@
   "author": "",
   "type": "commonjs",
   "bin": {
-    "jocasta-nu": "./jocasta-nu.mjs"
+    "jocasta-nu": "jocasta-nu.mjs"
   },
   "files": [
     "*.mjs"

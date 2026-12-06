@@ -1,31 +1,37 @@
+import {fork} from 'node:child_process';
 import {performance} from 'node:perf_hooks';
-import {Worker} from 'node:worker_threads';
+
+const recognitionLimitSeconds = 60;
 
 export class RecognitionTimeout extends Error {
     constructor() {
-        super('Recognition timed out after 5 seconds.');
+        super(`Recognition timed out after ${recognitionLimitSeconds} seconds.`);
     }
 }
 
 export class Recognition {
-    worker;
+    child;
 
     request(payload, onIdentifying, limit) {
-        const worker = this.worker;
+        const child = this.child;
         return new Promise((resolve, reject) => {
             let timer;
             let remaining = limit;
             let started;
+            let finished = false;
 
             const finish = (callback, value) => {
+                if (finished) return;
+                finished = true;
                 clearTimeout(timer);
-                worker.off('message', onMessage);
-                worker.off('error', onError);
-                worker.off('exit', onExit);
+                child.off('message', onMessage);
+                child.off('error', onError);
+                child.off('exit', onExit);
                 callback(value);
             };
             const onError = error => finish(reject, error);
-            const onExit = code => onError(new Error(`Recognition worker exited (code ${code}).`));
+            const onExit = (code, signal) =>
+                onError(new Error(`Recognition process exited (${signal ?? `code ${code}`}).`));
             const resume = () => {
                 if (remaining === undefined) return;
                 started = performance.now();
@@ -47,17 +53,21 @@ export class Recognition {
                 if (type === 'identifying') onIdentifying();
             };
 
-            worker.on('message', onMessage);
-            worker.once('error', onError);
-            worker.once('exit', onExit);
+            child.on('message', onMessage);
+            child.once('error', onError);
+            child.once('exit', onExit);
             resume();
-            worker.postMessage(payload);
+            child.send(payload, error => {
+                if (error) onError(error);
+            });
         });
     }
 
     async prepare() {
-        if (this.worker) return;
-        this.worker = new Worker(new URL('./recognition-worker.mjs', import.meta.url));
+        if (this.child) return;
+        this.child = fork(new URL('./recognition-worker.mjs', import.meta.url), {
+            stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+        });
         try {
             await this.request({type: 'prepare'});
         } catch (error) {
@@ -68,7 +78,7 @@ export class Recognition {
 
     async read(file, extension, onIdentifying) {
         try {
-            return await this.request({type: 'read', file, extension}, onIdentifying, 5000);
+            return await this.request({type: 'read', file, extension}, onIdentifying, recognitionLimitSeconds * 1000);
         } catch (error) {
             await this.close();
             throw error;
@@ -76,8 +86,13 @@ export class Recognition {
     }
 
     async close() {
-        const worker = this.worker;
-        this.worker = undefined;
-        await worker?.terminate();
+        const child = this.child;
+        this.child = undefined;
+        if (!child?.pid || child.exitCode !== null || child.signalCode !== null) return;
+        await new Promise((resolve, reject) => {
+            child.once('exit', resolve);
+            child.once('error', reject);
+            child.kill('SIGKILL');
+        });
     }
 }

@@ -24,7 +24,8 @@ export function validName(name) {
 
 export function parsedName(file) {
     const stem = basename(file, extname(file)).replace(suffix, '');
-    if (/^unknown - \[.+\]$/u.test(stem)) return {unknown: true};
+    const unknown = /^unknown - \[(.+)\]$/u.exec(stem);
+    if (unknown) return {unknown: true, originalStem: unknown[1]};
     const match = /^(.+) - (.+?) \[.+\]$/u.exec(stem);
     return match && {title: match[1]};
 }

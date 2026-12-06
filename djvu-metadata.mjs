@@ -8,7 +8,7 @@ import {cache, runBookMetadata} from './book-metadata-common.mjs';
 
 const require = createRequire(import.meta.url);
 
-export async function readPages(file, getOcr) {
+export async function readPages(file, getOcr, onPage) {
     let ownWorker;
     const acquireOcr = getOcr ?? (async () => {
         ownWorker ??= await createWorker(['rus', 'eng'], 1, {cachePath: cache});
@@ -39,11 +39,15 @@ export async function readPages(file, getOcr) {
                 const worker = await acquireOcr();
                 const image = page.getImageData();
                 const canvas = createCanvas(image.width, image.height);
-                canvas.getContext('2d').putImageData(image, 0, 0);
+                const pixels = image instanceof ImageData
+                    ? image
+                    : new ImageData(image.data, image.width, image.height);
+                canvas.getContext('2d').putImageData(pixels, 0, 0);
                 const result = await worker.recognize(canvas.toBuffer('image/png'));
                 text = result.data.text.trim();
             }
             pages.push(text);
+            if (await onPage?.(text)) break;
         }
         return pages;
     } finally {

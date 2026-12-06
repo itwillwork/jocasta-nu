@@ -3,17 +3,19 @@ import {readFile} from 'node:fs/promises';
 import {createWorker} from 'tesseract.js';
 import {cache, runBookMetadata} from './book-metadata-common.mjs';
 
-export async function readPages(file, getOcr) {
+export async function readPages(file, getOcr, onPage) {
     let ownWorker;
     const acquireOcr = getOcr ?? (async () => {
         ownWorker ??= await createWorker(['rus', 'eng'], 1, {cachePath: cache});
         return ownWorker;
     });
     const {getDocument} = await import('pdfjs-dist/legacy/build/pdf.mjs');
-    const standardFonts = new URL('./standard_fonts', import.meta.resolve('pdfjs-dist/package.json'));
+    const pdfPackage = import.meta.resolve('pdfjs-dist/package.json');
+    const assetPath = name => `${fileURLToPath(new URL(name, pdfPackage))}/`;
     const loadingTask = getDocument({
         data: new Uint8Array(await readFile(file)),
-        standardFontDataUrl: `${fileURLToPath(standardFonts)}/`,
+        standardFontDataUrl: assetPath('./standard_fonts'),
+        wasmUrl: assetPath('./wasm'),
     });
     const pages = [];
 
@@ -37,6 +39,7 @@ export async function readPages(file, getOcr) {
 
             pages.push(text);
             page.cleanup();
+            if (await onPage?.(text)) break;
         }
         return pages;
     } finally {
