@@ -1,3 +1,4 @@
+import {pathToFileURL} from 'node:url';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {createCanvas, ImageData} from '@napi-rs/canvas';
@@ -7,7 +8,12 @@ import {cache, runBookMetadata} from './book-metadata-common.mjs';
 
 const require = createRequire(import.meta.url);
 
-async function readPages(file) {
+export async function readPages(file, getOcr) {
+    let ownWorker;
+    const acquireOcr = getOcr ?? (async () => {
+        ownWorker ??= await createWorker(['rus', 'eng'], 1, {cachePath: cache});
+        return ownWorker;
+    });
     // DjVu.js ships browser sources with extensionless imports.
     const {outputFiles} = await build({
         entryPoints: [require.resolve('djvujs-dist/library/src/DjVuDocument.js')],
@@ -24,14 +30,13 @@ async function readPages(file) {
     const bytes = await readFile(file);
     const document = new DjVuDocument(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
     const pages = [];
-    let worker;
 
     try {
         for (let number = 1; number <= Math.min(3, document.getPagesQuantity()); number++) {
             const page = await document.getPage(number);
             let text = page.getText().trim();
             if (!/[\p{L}\p{N}]/u.test(text)) {
-                worker ??= await createWorker(['rus', 'eng'], 1, {cachePath: cache});
+                const worker = await acquireOcr();
                 const image = page.getImageData();
                 const canvas = createCanvas(image.width, image.height);
                 canvas.getContext('2d').putImageData(image, 0, 0);
@@ -42,11 +47,13 @@ async function readPages(file) {
         }
         return pages;
     } finally {
-        await worker?.terminate();
+        await ownWorker?.terminate();
     }
 }
 
-runBookMetadata(readPages, 'djvu-metadata.mjs', 'djvu').catch(error => {
-    console.error(error.message);
-    process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+    runBookMetadata(readPages, 'djvu-metadata.mjs', 'djvu').catch(error => {
+        console.error(error.message);
+        process.exitCode = 1;
+    });
+}

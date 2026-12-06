@@ -1,11 +1,16 @@
+import {pathToFileURL} from 'node:url';
 import {readFile} from 'node:fs/promises';
 import {createWorker} from 'tesseract.js';
 import {cache, runBookMetadata} from './book-metadata-common.mjs';
 
-async function readPages(file) {
+export async function readPages(file, getOcr) {
+    let ownWorker;
+    const acquireOcr = getOcr ?? (async () => {
+        ownWorker ??= await createWorker(['rus', 'eng'], 1, {cachePath: cache});
+        return ownWorker;
+    });
     const {getDocument} = await import('pdfjs-dist/legacy/build/pdf.mjs');
     const loadingTask = getDocument({data: new Uint8Array(await readFile(file))});
-    let worker;
     const pages = [];
 
     try {
@@ -16,7 +21,7 @@ async function readPages(file) {
             let text = items.map(item => (item.str ?? '') + (item.hasEOL ? '\n' : ' ')).join('').trim();
 
             if (!/[\p{L}\p{N}]/u.test(text)) {
-                worker ??= await createWorker(['rus', 'eng'], 1, {cachePath: cache});
+                const worker = await acquireOcr();
                 const viewport = page.getViewport({scale: 2});
                 const {canvas, context} = document.canvasFactory.create(
                     Math.ceil(viewport.width), Math.ceil(viewport.height),
@@ -31,11 +36,13 @@ async function readPages(file) {
         }
         return pages;
     } finally {
-        await Promise.all([worker?.terminate(), loadingTask.destroy()]);
+        await Promise.all([ownWorker?.terminate(), loadingTask.destroy()]);
     }
 }
 
-runBookMetadata(readPages, 'book-metadata.mjs', 'pdf').catch(error => {
-    console.error(error.message);
-    process.exitCode = 1;
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+    runBookMetadata(readPages, 'book-metadata.mjs', 'pdf').catch(error => {
+        console.error(error.message);
+        process.exitCode = 1;
+    });
+}
