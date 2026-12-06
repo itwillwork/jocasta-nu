@@ -1,9 +1,8 @@
 import {execFile} from 'node:child_process';
-import {link, lstat, mkdir, readdir, unlink} from 'node:fs/promises';
+import {link, lstat, mkdir, readdir, stat, unlink} from 'node:fs/promises';
 import {basename, extname, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
-import {env, pipeline} from '@huggingface/transformers';
 import {cache} from './book-metadata-common.mjs';
 
 const run = promisify(execFile);
@@ -58,28 +57,40 @@ async function organizeBook(model, directory, book) {
 }
 
 async function main() {
-    const directory = resolve(process.argv[2] ?? '.');
-    const entries = await readdir(directory, {withFileTypes: true});
+    const [input, output, ...extra] = process.argv.slice(2);
+    if (!input || !output || extra.length) {
+        throw new Error('Использование: node catalog-books.mjs <in> <out>');
+    }
+
+    const source = resolve(input);
+    const directory = resolve(output);
+    for (const [argument, path] of [['in', source], ['out', directory]]) {
+        const info = await stat(path, {throwIfNoEntry: false});
+        if (!info?.isDirectory()) {
+            throw new Error(`Путь ${argument} должен указывать на существующую директорию: ${path}`);
+        }
+    }
+
+    const entries = await readdir(source, {withFileTypes: true});
     const books = [];
     const errors = [];
+
+    for (const entry of await readdir(directory, {withFileTypes: true})) {
+        if (!entry.isDirectory() || entry.name.startsWith('.') || ['junk', 'node_modules'].includes(entry.name)) continue;
+        const folder = resolve(directory, entry.name);
+        for (const child of await readdir(folder, {withFileTypes: true})) {
+            if (!child.isFile() || !scripts.has(extname(child.name).toLowerCase())) continue;
+            const metadata = metadataFromFilename(resolve(folder, child.name));
+            if (metadata) books.push({...metadata, category: entry.name.normalize('NFC')});
+        }
+    }
 
     entries.sort((a, b) => a.name.localeCompare(b.name, 'ru'));
 
     let model;
     try {
         for (const entry of entries) {
-            const file = resolve(directory, entry.name);
-            if (entry.isDirectory()) {
-                if (entry.name.startsWith('.') || ['junk', 'node_modules'].includes(entry.name)) continue;
-                const children = await readdir(file, {withFileTypes: true});
-                for (const child of children) {
-                    if (!child.isFile() || !scripts.has(extname(child.name).toLowerCase())) continue;
-                    const metadata = metadataFromFilename(resolve(file, child.name));
-                    if (metadata) books.push({...metadata, category: entry.name.normalize('NFC')});
-                }
-                continue;
-            }
-
+            const file = resolve(source, entry.name);
             const script = scripts.get(extname(entry.name).toLowerCase());
             if (!entry.isFile() || !script) continue;
 
@@ -90,11 +101,14 @@ async function main() {
                     metadata = JSON.parse(stdout);
                 }
 
-                env.cacheDir = cache;
-                model ??= await pipeline('text-generation', 'onnx-community/Qwen2.5-1.5B-Instruct', {
-                    device: 'cpu',
-                    dtype: 'q4',
-                });
+                if (!model) {
+                    const {env, pipeline} = await import('@huggingface/transformers');
+                    env.cacheDir = cache;
+                    model = await pipeline('text-generation', 'onnx-community/Qwen2.5-1.5B-Instruct', {
+                        device: 'cpu',
+                        dtype: 'q4',
+                    });
+                }
                 books.push(await organizeBook(model, directory, metadata));
             } catch (error) {
                 errors.push({
