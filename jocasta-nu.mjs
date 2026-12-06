@@ -39,6 +39,15 @@ const commands = {
             return sortBooks(input, output);
         },
     },
+    reorganize: {
+        parameters: '<out>',
+        description: 'Reclassify books throughout an existing catalog and remove directories emptied by the moves. Progress and totals go to stderr.',
+        example: './out',
+        async run(output) {
+            const {reorganizeBooks} = await import('./library-catalog.mjs');
+            return reorganizeBooks(output);
+        },
+    },
     tree: {
         parameters: '<directory>',
         description: 'Print the recursive directory and book tree to stdout.',

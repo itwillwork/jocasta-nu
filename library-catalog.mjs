@@ -1,5 +1,5 @@
-import {lstat, mkdir} from 'node:fs/promises';
-import {basename, isAbsolute, join, relative, sep} from 'node:path';
+import {lstat, mkdir, realpath, rmdir} from 'node:fs/promises';
+import {basename, dirname, isAbsolute, join, relative, sep} from 'node:path';
 import {bookExtension, cleanName, directoryPath, entries, moveBook, parsedName, readTree, validName} from './book-files.mjs';
 import {askModel, loadModel} from './cli-resources.mjs';
 
@@ -7,15 +7,17 @@ const depthLimit = 5;
 
 function folderPaths(tree, root) {
     const paths = new Set();
-    function visit(nodes) {
-        for (const node of nodes) {
-            if (!node.children) continue;
-            paths.add(relative(root, node.path).split(sep).join('/'));
-            visit(node.children);
-        }
+    for (const node of walkTree(tree)) {
+        if (node.children) paths.add(relative(root, node.path).split(sep).join('/'));
     }
-    visit(tree);
     return paths;
+}
+
+function* walkTree(nodes) {
+    for (const node of nodes) {
+        yield node;
+        if (node.children) yield* walkTree(node.children);
+    }
 }
 
 function progressOutput() {
@@ -74,20 +76,10 @@ async function createTopic(output, parts, known) {
     return directory;
 }
 
-export async function sortBooks(inPath, outPath) {
-    const input = await directoryPath(inPath, 'in');
-    const output = await directoryPath(outPath, 'out');
-    if (input === output) throw new Error('in and out must be different directories.');
-
-    const progress = progressOutput();
-    const counts = {moved: 0, skipped: 0, errors: 0};
+async function placeBooks(books, output, known, progress, vacated) {
+    const counts = {moved: 0, unchanged: 0, skipped: 0, errors: 0};
     let model;
     try {
-        progress.show(`1/3 - Reading the current catalog: ${output}`);
-        const known = folderPaths(await readTree(output, depthLimit), output);
-        progress.show(`2/3 - Scanning the input directory: ${input}`);
-        const books = (await entries(input)).filter(entry => entry.isFile() && bookExtension(entry.name));
-        progress.show(`3/3 - Sorting books into topic directories: ${output}`);
         for (const book of books) {
             const metadata = parsedName(book.name);
             if (!metadata?.title) {
@@ -99,10 +91,24 @@ export async function sortBooks(inPath, outPath) {
             try {
                 model ??= await loadModel();
                 const parts = await pickTopic(model, metadata.title, known);
+                if (vacated && !parts.length) {
+                    counts.unchanged++;
+                    continue;
+                }
                 const directory = await createTopic(output, parts, known);
-                await moveBook(join(input, book.name), directory, book.name,
+                const sourceDirectory = dirname(book.path);
+                if (vacated && await realpath(directory) === sourceDirectory) {
+                    counts.unchanged++;
+                    continue;
+                }
+                await moveBook(book.path, directory, book.name,
                     target => progress.show(`3/3 - Moving "${metadata.title}" to ${target}`));
                 counts.moved++;
+                if (vacated) {
+                    for (let folder = sourceDirectory; folder !== output; folder = dirname(folder)) {
+                        vacated.add(folder);
+                    }
+                }
             } catch (error) {
                 counts.errors++;
                 progress.finish();
@@ -110,11 +116,61 @@ export async function sortBooks(inPath, outPath) {
             }
         }
     } finally {
-        progress.finish();
         await model?.dispose();
+    }
+    return counts;
+}
+
+export async function sortBooks(inPath, outPath) {
+    const input = await directoryPath(inPath, 'in');
+    const output = await directoryPath(outPath, 'out');
+    if (input === output) throw new Error('in and out must be different directories.');
+
+    const progress = progressOutput();
+    let counts;
+    try {
+        progress.show(`1/3 - Reading the current catalog: ${output}`);
+        const known = folderPaths(await readTree(output, depthLimit), output);
+        progress.show(`2/3 - Scanning the input directory: ${input}`);
+        const books = (await entries(input))
+            .filter(entry => entry.isFile() && bookExtension(entry.name))
+            .map(({name}) => ({name, path: join(input, name)}));
+        progress.show(`3/3 - Sorting books into topic directories: ${output}`);
+        counts = await placeBooks(books, output, known, progress);
+    } finally {
+        progress.finish();
     }
     console.error(`Moved: ${counts.moved}, skipped: ${counts.skipped}, errors: ${counts.errors}`);
     return counts.moved ? 0 : 1;
+}
+
+export async function reorganizeBooks(outPath) {
+    const output = await directoryPath(outPath, 'out');
+    const progress = progressOutput();
+    const vacated = new Set();
+    let counts;
+    try {
+        progress.show(`1/3 - Reading the current catalog: ${output}`);
+        const tree = await readTree(output);
+        const books = [...walkTree(tree)].filter(node => !node.children);
+        progress.show(`2/3 - Found ${books.length} books`);
+        progress.show(`3/3 - Reorganizing books: ${output}`);
+        counts = await placeBooks(books, output, new Set(), progress, vacated);
+    } finally {
+        progress.finish();
+    }
+
+    for (const directory of [...vacated].sort((a, b) => b.length - a.length)) {
+        try {
+            await rmdir(directory);
+        } catch (error) {
+            if (['ENOTEMPTY', 'EEXIST', 'ENOENT'].includes(error.code)) continue;
+            counts.errors++;
+            console.error(`Could not remove empty directory ${directory}: ${error.message}`);
+        }
+    }
+    console.error(`Moved: ${counts.moved}, unchanged: ${counts.unchanged}, skipped: ${counts.skipped}, errors: ${counts.errors}`);
+    return counts.moved || counts.unchanged ? 0 : 1;
 }
 
 export async function printTree(path) {
